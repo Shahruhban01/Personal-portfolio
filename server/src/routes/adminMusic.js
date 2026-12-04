@@ -23,6 +23,8 @@ import SongListener from "../models/SongListener.js";
 import SongRequest from "../models/SongRequest.js";
 import { SongDailyStat } from "../models/MusicDailyStat.js";
 import { createAdminMusicAnalyticsRouter } from "./adminMusicAnalytics.js";
+import { createAdminMusicImportRouter } from "./adminMusicImport.js";
+import { getMusicImportManager } from "../services/musicImportService.js";
 import { getAudioMimeType } from "./music.js";
 import { escapeRegex, generateShareId, isValidObjectId } from "../utils/security.js";
 
@@ -908,6 +910,38 @@ export const createAdminMusicRouter = (s3) => {
     }
   });
 
+  router.get("/settings", async (_request, response, next) => {
+    try {
+      const manager = getMusicImportManager(s3);
+      const settings = await manager.getSettings();
+      const workerHealth = settings.youtubeWorkerUrl
+        ? await manager.checkWorkerHealth(settings.youtubeWorkerUrl)
+        : null;
+      return response.json({ settings, workerHealth });
+    } catch (error) {
+      return next(error);
+    }
+  });
+
+  router.put("/settings", async (request, response, next) => {
+    try {
+      const manager = getMusicImportManager(s3);
+      const host = String(request.hostname || "").toLowerCase();
+      const allowLocal = host === "localhost" || host === "127.0.0.1" || host === "::1";
+      const result = await manager.updateSettings(request.body || {}, allowLocal);
+      return response.json({
+        message: "Admin settings saved.",
+        ...result,
+      });
+    } catch (error) {
+      if (error.status) {
+        return response.status(error.status).json({ message: error.message });
+      }
+      return next(error);
+    }
+  });
+
+  router.use("/imports", createAdminMusicImportRouter(s3));
   router.use("/", createAdminMusicAnalyticsRouter());
 
   return router;

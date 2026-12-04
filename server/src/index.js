@@ -24,6 +24,7 @@ import musicIdentityRoutes from "./routes/musicIdentity.js";
 import musicCollectionsRoutes from "./routes/musicCollections.js";
 import musicAnalyticsAndRequestsRoutes from "./routes/musicAnalyticsAndRequests.js";
 import { createAdminMusicRouter } from "./routes/adminMusic.js";
+import { getMusicImportManager } from "./services/musicImportService.js";
 import { runSafeMusicMigrations } from "./migrations/musicUpgrade.js";
 import {
   getClientIp,
@@ -829,6 +830,7 @@ const connectToMongoDb = async () => {
 try {
   await connectToMongoDb();
   await runSafeMusicMigrations();
+  await getMusicImportManager(s3).recoverInterruptedJobs();
   app.listen(port, () => {
     console.log(`Server listening on port ${port}`);
   });

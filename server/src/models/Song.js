@@ -137,6 +137,37 @@ const songSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    sourceType: {
+      type: String,
+      enum: ["upload", "url_import", "youtube_authorized"],
+      default: "upload",
+    },
+    sourceUrl: {
+      type: String,
+      trim: true,
+      maxlength: 2048,
+      default: "",
+    },
+    canonicalSourceId: {
+      type: String,
+      trim: true,
+      maxlength: 2048,
+      default: "",
+    },
+    sourceChecksum: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    fileChecksum: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    importedAt: {
+      type: Date,
+      default: null,
+    },
   },
   {
     timestamps: true,
@@ -153,6 +184,18 @@ songSchema.index({ visibility: 1, likeCount: -1 });
 songSchema.index({ visibility: 1, qualifiedPlayCount: -1 });
 songSchema.index({ visibility: 1, duration: -1 });
 songSchema.index({ visibility: 1, allowDownload: 1 });
+songSchema.index(
+  { canonicalSourceId: 1 },
+  { partialFilterExpression: { canonicalSourceId: { $type: "string", $gt: "" } } }
+);
+songSchema.index(
+  { fileChecksum: 1 },
+  { partialFilterExpression: { fileChecksum: { $type: "string", $gt: "" } } }
+);
+songSchema.index(
+  { sourceChecksum: 1 },
+  { partialFilterExpression: { sourceChecksum: { $type: "string", $gt: "" } } }
+);
 
 export default mongoose.models.Song || mongoose.model("Song", songSchema);
 
