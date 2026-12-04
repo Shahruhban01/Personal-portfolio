@@ -16,7 +16,15 @@ import {
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import Song from "../models/Song.js";
 import Playlist from "../models/Playlist.js";
+import MusicFolder from "../models/MusicFolder.js";
+import SongLike from "../models/SongLike.js";
+import PlaySession from "../models/PlaySession.js";
+import SongListener from "../models/SongListener.js";
+import SongRequest from "../models/SongRequest.js";
+import { SongDailyStat } from "../models/MusicDailyStat.js";
+import { createAdminMusicAnalyticsRouter } from "./adminMusicAnalytics.js";
 import { getAudioMimeType } from "./music.js";
+import { escapeRegex, generateShareId, isValidObjectId } from "../utils/security.js";
 
 const router = express.Router();
 
@@ -97,6 +105,8 @@ export const createAdminMusicRouter = (s3) => {
         storageAgg,
         recentSongs,
         totalPlaylists,
+        totalFolders,
+        pendingRequestsCount,
       ] = await Promise.all([
         Song.countDocuments(),
         Song.countDocuments({ visibility: "public" }),
@@ -106,11 +116,15 @@ export const createAdminMusicRouter = (s3) => {
             $group: {
               _id: null,
               totalBytes: { $sum: "$fileSize" },
+              totalPlays: { $sum: "$playCount" },
+              totalLikes: { $sum: { $ifNull: ["$likeCount", 0] } },
             },
           },
         ]),
         Song.find().sort({ createdAt: -1 }).limit(5).lean(),
         Playlist.countDocuments(),
+        MusicFolder.countDocuments(),
+        SongRequest.countDocuments({ status: { $in: ["pending", "reviewing"] } }),
       ]);
 
       const totalStorageBytes = storageAgg[0]?.totalBytes || 0;
@@ -120,7 +134,11 @@ export const createAdminMusicRouter = (s3) => {
         publicSongs,
         privateSongs,
         totalStorageBytes,
+        totalPlays: storageAgg[0]?.totalPlays || 0,
+        totalLikes: storageAgg[0]?.totalLikes || 0,
         totalPlaylists,
+        totalFolders,
+        pendingRequestsCount,
         maxUploadBytes: MAX_AUDIO_SIZE,
         recentSongs,
       });
@@ -151,11 +169,11 @@ export const createAdminMusicRouter = (s3) => {
       }
 
       if (genre && genre !== "All") {
-        query.genre = new RegExp(`^${genre.trim()}$`, "i");
+        query.genre = new RegExp(`^${escapeRegex(genre.trim())}$`, "i");
       }
 
       if (search && search.trim()) {
-        const s = search.trim();
+        const s = escapeRegex(search.trim().slice(0, 120));
         query.$or = [
           { title: new RegExp(s, "i") },
           { artist: new RegExp(s, "i") },
@@ -172,6 +190,9 @@ export const createAdminMusicRouter = (s3) => {
       else if (sort === "artist") sortOptions.artist = 1;
       else if (sort === "duration") sortOptions.duration = -1;
       else if (sort === "size") sortOptions.fileSize = -1;
+      else if (sort === "popular") sortOptions.playCount = -1;
+      else if (sort === "liked") sortOptions.likeCount = -1;
+      else if (sort === "downloads") sortOptions.downloadCount = -1;
       else sortOptions.createdAt = -1;
 
       const pageNum = Math.max(1, parseInt(page, 10) || 1);
@@ -239,13 +260,11 @@ export const createAdminMusicRouter = (s3) => {
           }),
           { expiresIn: 1800 }
         );
-        const adminTokenQuery = process.env.ADMIN_TOKEN ? `&token=${encodeURIComponent(process.env.ADMIN_TOKEN)}` : "";
-
         return response.json({
           uploadType: "single",
           storageKey: coverKey,
           presignedUrl,
-          proxyUrl: `/api/admin/music/upload/cover?storageKey=${encodeURIComponent(coverKey)}${adminTokenQuery}`,
+          proxyUrl: `/api/admin/music/upload/cover?storageKey=${encodeURIComponent(coverKey)}`,
         });
       }
 
@@ -281,7 +300,6 @@ export const createAdminMusicRouter = (s3) => {
       const uploadId = multipart.UploadId;
       const numParts = Math.max(1, Math.ceil(sizeNum / PART_SIZE));
       const parts = [];
-      const adminTokenQuery = process.env.ADMIN_TOKEN ? `&token=${encodeURIComponent(process.env.ADMIN_TOKEN)}` : "";
 
       // Generate presigned URL for each chunk
       for (let partNumber = 1; partNumber <= numParts; partNumber++) {
@@ -299,7 +317,7 @@ export const createAdminMusicRouter = (s3) => {
         parts.push({
           partNumber,
           presignedUrl,
-          proxyUrl: `/api/admin/music/upload/part?uploadId=${encodeURIComponent(uploadId)}&partNumber=${partNumber}&storageKey=${encodeURIComponent(storageKey)}${adminTokenQuery}`,
+          proxyUrl: `/api/admin/music/upload/part?uploadId=${encodeURIComponent(uploadId)}&partNumber=${partNumber}&storageKey=${encodeURIComponent(storageKey)}`,
         });
       }
 
@@ -424,6 +442,7 @@ export const createAdminMusicRouter = (s3) => {
         description,
         tags,
         visibility = "public",
+        allowDownload = true,
         releaseDate,
         coverKey = "",
         clientDuration = 0,
@@ -550,6 +569,7 @@ export const createAdminMusicRouter = (s3) => {
         coverArtKey: coverKey || "",
         coverArtUrl,
         visibility: visibility === "private" ? "private" : "public",
+        allowDownload: allowDownload !== false && allowDownload !== "false",
         releaseDate: parsedReleaseDate,
       });
 
@@ -600,6 +620,8 @@ export const createAdminMusicRouter = (s3) => {
         description,
         tags,
         visibility,
+        allowDownload,
+        coverKey,
         releaseDate,
       } = request.body || {};
 
@@ -611,6 +633,16 @@ export const createAdminMusicRouter = (s3) => {
       if (description !== undefined) updates.description = String(description).trim().slice(0, 2000);
       if (visibility && ["public", "private"].includes(visibility)) {
         updates.visibility = visibility;
+      }
+      if (typeof allowDownload === "boolean") {
+        updates.allowDownload = allowDownload;
+      }
+      if (coverKey && typeof coverKey === "string") {
+        updates.coverArtKey = coverKey.trim();
+        const publicBase = (process.env.R2_PUBLIC_BASE_URL || "").replace(/\/$/, "");
+        updates.coverArtUrl = publicBase
+          ? `${publicBase}/${coverKey.trim()}`
+          : `/api/music/cover/${request.params.id}`;
       }
       if (Array.isArray(tags)) {
         updates.tags = tags.map((t) => String(t).trim().slice(0, 50)).filter(Boolean);
@@ -646,6 +678,9 @@ export const createAdminMusicRouter = (s3) => {
    */
   router.delete(["/songs/:id", "/song/:id"], async (request, response, next) => {
     try {
+      if (!isValidObjectId(request.params.id)) {
+        return response.status(404).json({ message: "Song not found." });
+      }
       const song = await Song.findById(request.params.id);
       if (!song) {
         return response.status(404).json({ message: "Song not found." });
@@ -658,15 +693,27 @@ export const createAdminMusicRouter = (s3) => {
         await deleteFromR2(song.coverArtKey);
       }
 
-      await Playlist.updateMany(
-        { songs: song._id },
-        { $pull: { songs: song._id } }
-      );
+      await Promise.all([
+        Playlist.updateMany({ songs: song._id }, { $pull: { songs: song._id } }),
+        MusicFolder.updateMany(
+          { songs: song._id },
+          {
+            $pull: { songs: song._id },
+            $inc: { songCount: -1, totalDuration: -Number(song.duration || 0) },
+          }
+        ),
+        SongLike.deleteMany({ songId: song._id }),
+        PlaySession.deleteMany({ songId: song._id }),
+        SongListener.deleteMany({ songId: song._id }),
+        SongDailyStat.deleteMany({ songId: song._id }),
+        SongRequest.updateMany({ linkedSongId: song._id }, { $set: { linkedSongId: null } }),
+      ]);
 
+      await MusicFolder.updateMany({ songCount: { $lt: 0 } }, { $set: { songCount: 0, totalDuration: 0 } });
       await song.deleteOne();
 
       return response.json({
-        message: "Song and audio storage permanently deleted.",
+        message: "Song, analytics history, and audio storage permanently deleted.",
         id: song._id,
       });
     } catch (error) {
@@ -703,11 +750,21 @@ export const createAdminMusicRouter = (s3) => {
         return response.status(400).json({ message: "Playlist name is required." });
       }
 
+      const songList = Array.isArray(songs) ? songs.filter(isValidObjectId) : [];
+      const foundSongs = songList.length
+        ? await Song.find({ _id: { $in: songList } }).select("duration").lean()
+        : [];
+      const totalDuration = foundSongs.reduce((acc, s) => acc + Number(s.duration || 0), 0);
+
       const playlist = await Playlist.create({
+        shareId: generateShareId(9),
         name: name.trim().slice(0, 200),
         description: String(description).trim().slice(0, 2000),
-        visibility: visibility === "private" ? "private" : "public",
-        songs: Array.isArray(songs) ? songs : [],
+        visibility: ["public", "unlisted", "private"].includes(visibility) ? visibility : "public",
+        songs: songList,
+        totalDuration: Math.round(totalDuration * 100) / 100,
+        ownerType: "admin",
+        ownerName: "Ruhban Abdullah",
       });
 
       const populated = await Playlist.findById(playlist._id).populate("songs");
@@ -728,11 +785,20 @@ export const createAdminMusicRouter = (s3) => {
 
       if (name !== undefined) updates.name = String(name).trim().slice(0, 200);
       if (description !== undefined) updates.description = String(description).trim().slice(0, 2000);
-      if (visibility && ["public", "private"].includes(visibility)) {
+      if (visibility && ["public", "unlisted", "private"].includes(visibility)) {
         updates.visibility = visibility;
       }
       if (coverArtUrl !== undefined) updates.coverArtUrl = String(coverArtUrl).trim();
-      if (Array.isArray(songs)) updates.songs = songs;
+      if (Array.isArray(songs)) {
+        const songList = songs.filter(isValidObjectId);
+        updates.songs = songList;
+        const foundSongs = songList.length
+          ? await Song.find({ _id: { $in: songList } }).select("duration").lean()
+          : [];
+        updates.totalDuration = Math.round(
+          foundSongs.reduce((acc, s) => acc + Number(s.duration || 0), 0) * 100
+        ) / 100;
+      }
 
       const playlist = await Playlist.findByIdAndUpdate(
         request.params.id,
@@ -841,6 +907,8 @@ export const createAdminMusicRouter = (s3) => {
       return next(error);
     }
   });
+
+  router.use("/", createAdminMusicAnalyticsRouter());
 
   return router;
 };

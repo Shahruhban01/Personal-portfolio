@@ -19,8 +19,12 @@ import Upload from "./models/Upload.js";
 import Contact from "./models/Contact.js";
 import Visitor from "./models/Visitor.js";
 import Visit from "./models/Visit.js";
-import musicRoutes, { createStreamHandler, createCoverHandler } from "./routes/music.js";
+import { createMusicRouter, createStreamHandler, createCoverHandler } from "./routes/music.js";
+import musicIdentityRoutes from "./routes/musicIdentity.js";
+import musicCollectionsRoutes from "./routes/musicCollections.js";
+import musicAnalyticsAndRequestsRoutes from "./routes/musicAnalyticsAndRequests.js";
 import { createAdminMusicRouter } from "./routes/adminMusic.js";
+import { runSafeMusicMigrations } from "./migrations/musicUpgrade.js";
 import {
   getClientIp,
   anonymizeIp,
@@ -83,6 +87,23 @@ app.use(
       return callback(new Error(`CORS origin not allowed: ${origin}`));
     },
     credentials: true,
+    allowedHeaders: [
+      "Content-Type",
+      "Authorization",
+      "X-Admin-Token",
+      "X-Listener-Token",
+      "X-Requested-With",
+      "Range",
+    ],
+    exposedHeaders: [
+      "Content-Range",
+      "Accept-Ranges",
+      "Content-Length",
+      "Content-Disposition",
+      "X-Total-Bytes",
+      "X-Total-Files",
+      "X-New-Listener-Token",
+    ],
   }),
 );
 app.use(express.json({ limit: "1mb" }));
@@ -741,7 +762,10 @@ app.post("/api/uploads", upload.single("file"), async (request, response, next) 
 
 app.get("/api/music/stream/:id", createStreamHandler(s3));
 app.get("/api/music/cover/:id", createCoverHandler(s3));
-app.use("/api/music", musicRoutes);
+app.use("/api/music", createMusicRouter(s3));
+app.use("/api/music", musicIdentityRoutes);
+app.use("/api/music", musicCollectionsRoutes);
+app.use("/api/music", musicAnalyticsAndRequestsRoutes);
 app.use("/api/admin/music", requireAdmin, createAdminMusicRouter(s3));
 
 // Static files for portfolio and dedicated /music and /admin/music routes
@@ -749,8 +773,14 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const simplePortfolioDir = path.resolve(__dirname, "../../../simple-portfolio");
 if (fs.existsSync(simplePortfolioDir)) {
-  app.get(/^\/music\/?$/, (_req, res) => {
-    res.sendFile(path.join(simplePortfolioDir, "music", "index.html"));
+  const staticExtRe = /\.(?:html|css|js|mjs|json|png|jpg|jpeg|webp|gif|svg|ico|woff2?|ttf|map|mp3|wav|flac|ogg|m4a)$/i;
+  app.get(/^\/music\/v1(\/.*)?$/, (req, res, next) => {
+    if (staticExtRe.test(req.path)) return next();
+    res.sendFile(path.join(simplePortfolioDir, "music", "v1", "index.html"));
+  });
+  app.get(/^\/music(\/.*)?$/, (req, res, next) => {
+    if (staticExtRe.test(req.path)) return next();
+    res.sendFile(path.join(simplePortfolioDir, "music", "v2", "index.html"));
   });
   app.get(/^\/admin\/music\/?$/, (_req, res) => {
     res.sendFile(path.join(simplePortfolioDir, "admin", "music", "index.html"));
@@ -798,6 +828,7 @@ const connectToMongoDb = async () => {
 
 try {
   await connectToMongoDb();
+  await runSafeMusicMigrations();
   app.listen(port, () => {
     console.log(`Server listening on port ${port}`);
   });
