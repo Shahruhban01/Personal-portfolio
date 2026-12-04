@@ -625,18 +625,19 @@ export class MusicImportManager extends EventEmitter {
       if (classified.hintArtist) baseMeta.artist = classified.hintArtist;
       if (classified.hintDuration) baseMeta.duration = classified.hintDuration;
 
-      try {
-        const ytMeta = await fetchYoutubeMetadata(classified.videoId);
+      const ytMeta = await fetchYoutubeMetadata(classified.videoId).catch(() => null);
+      const hasArtist = Boolean(ytMeta?.artist && ytMeta.artist !== "Unknown Artist");
+      if (ytMeta) {
         if (ytMeta.title) baseMeta.title = ytMeta.title;
-        if (ytMeta.artist) baseMeta.artist = ytMeta.artist;
+        if (hasArtist) baseMeta.artist = ytMeta.artist;
         if (ytMeta.duration) baseMeta.duration = ytMeta.duration;
         if (ytMeta.artworkUrl) baseMeta.artworkUrl = ytMeta.artworkUrl;
         if (ytMeta.genre) baseMeta.genre = ytMeta.genre;
         if (ytMeta.tags?.length) baseMeta.tags = ytMeta.tags.join(", ");
         if (ytMeta.fileSize) baseMeta.fileSize = ytMeta.fileSize;
         if (ytMeta.format) baseMeta.format = ytMeta.format;
-      } catch (_ytMetaErr) {
-        // Fallback smoothly to YouTube oEmbed if Innertube metadata lookup hits transient error
+      }
+      if (!ytMeta?.title || !hasArtist || !ytMeta?.artworkUrl) {
         try {
           const oembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(classified.cleanUrl)}&format=json`;
           const { buffer } = await ssrfSafeFetchBuffer(oembedUrl, {
@@ -645,10 +646,13 @@ export class MusicImportManager extends EventEmitter {
             requestImpl: this.requestImpl,
           });
           const data = JSON.parse(buffer.toString("utf8"));
-          if (data.title) baseMeta.title = String(data.title).slice(0, 200);
-          if (data.author_name) baseMeta.artist = String(data.author_name).slice(0, 200);
-          if (data.thumbnail_url) baseMeta.artworkUrl = String(data.thumbnail_url).slice(0, 2048);
+          if (!ytMeta?.title && data.title) baseMeta.title = String(data.title).slice(0, 200);
+          if (!hasArtist && data.author_name) baseMeta.artist = String(data.author_name).slice(0, 200);
+          if (!baseMeta.artworkUrl && data.thumbnail_url) baseMeta.artworkUrl = String(data.thumbnail_url).slice(0, 2048);
         } catch (_oembedErr) {}
+      }
+      if (!baseMeta.artworkUrl && /^[\w-]{11}$/.test(classified.videoId)) {
+        baseMeta.artworkUrl = `https://i.ytimg.com/vi/${classified.videoId}/hqdefault.jpg`;
       }
 
       return {
@@ -1119,7 +1123,10 @@ export class MusicImportManager extends EventEmitter {
 
           const workerJson = await workerRes.json().catch(() => null);
           if (!workerRes.ok || !workerJson?.ok) {
-            const err = new Error(workerJson?.message || `Python Download Worker returned HTTP ${workerRes.status}`);
+            const message = workerRes.status === 401 && workerJson?.errorCode === "UNAUTHORIZED"
+              ? "Worker rejected the backend credential. Check the selected worker URL and set the same DOWNLOAD_SERVER_SECRET on the portfolio backend and Python worker, then redeploy both."
+              : workerJson?.message || `Python Download Worker returned HTTP ${workerRes.status}`;
+            const err = new Error(message);
             err.code = workerJson?.errorCode || "YOUTUBE_EXTRACTION_FAILED";
             if (["YOUTUBE_UNAVAILABLE", "DURATION_LIMIT_EXCEEDED", "FILE_TOO_LARGE"].includes(err.code)) {
               err.recoverable = false;
