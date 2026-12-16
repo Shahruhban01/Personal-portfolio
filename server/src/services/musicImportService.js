@@ -11,7 +11,7 @@ import Song from "../models/Song.js";
 import MusicImportJob from "../models/MusicImportJob.js";
 import MusicAdminSettings from "../models/MusicAdminSettings.js";
 import { getAudioMimeType } from "../routes/music.js";
-import { generateShareId } from "../utils/security.js";
+import { generateShareId, sha256Hex } from "../utils/security.js";
 import {
   classifyAndCanonicalizeUrl,
   isYoutubeHostname,
@@ -141,6 +141,11 @@ export class MusicImportManager extends EventEmitter {
       defaultVisibility: doc?.defaultVisibility || "public",
       defaultAllowDownload: doc?.defaultAllowDownload !== false,
       envWorkerConfigured: Boolean((process.env.DOWNLOAD_SERVER_URL || "").trim()),
+      accessControlEnabled: doc?.accessControlEnabled !== false,
+      accessCodeConfigured: Boolean(doc?.accessCodeHash || process.env.MUSIC_ACCESS_CODE),
+      accessCodeSource: doc?.accessCodeHash ? "admin_settings" : "env",
+      maxConcurrentSessions: Math.min(500, Math.max(1, Number(doc?.maxConcurrentSessions) || 5)),
+      sessionDurationMinutes: Math.min(1440, Math.max(1, Number(doc?.sessionDurationMinutes) || 30)),
       updatedByAdminAt: doc?.updatedByAdminAt || null,
     };
   }
@@ -192,6 +197,36 @@ export class MusicImportManager extends EventEmitter {
     }
     if (typeof payload.defaultAllowDownload === "boolean") {
       updateFields.defaultAllowDownload = payload.defaultAllowDownload;
+    }
+    if (typeof payload.accessControlEnabled === "boolean") {
+      updateFields.accessControlEnabled = payload.accessControlEnabled;
+    }
+    if (payload.maxConcurrentSessions !== undefined) {
+      const maxSess = Number(payload.maxConcurrentSessions);
+      if (!Number.isInteger(maxSess) || maxSess < 1 || maxSess > 500) {
+        throw Object.assign(new Error("Maximum concurrent sessions must be an integer between 1 and 500."), {
+          status: 400,
+        });
+      }
+      updateFields.maxConcurrentSessions = maxSess;
+    }
+    if (payload.sessionDurationMinutes !== undefined) {
+      const durMin = Number(payload.sessionDurationMinutes);
+      if (!Number.isInteger(durMin) || durMin < 1 || durMin > 1440) {
+        throw Object.assign(new Error("Session duration must be an integer between 1 and 1440 minutes."), {
+          status: 400,
+        });
+      }
+      updateFields.sessionDurationMinutes = durMin;
+    }
+    if (payload.resetAccessCodeToEnv === true) {
+      updateFields.accessCodeHash = "";
+    } else if (payload.accessCode !== undefined && String(payload.accessCode).trim() !== "") {
+      const cleanCode = String(payload.accessCode).trim();
+      if (cleanCode.length < 3 || cleanCode.length > 64) {
+        throw Object.assign(new Error("Access code must be between 3 and 64 characters."), { status: 400 });
+      }
+      updateFields.accessCodeHash = sha256Hex(cleanCode);
     }
 
     await this.SettingsModel.findOneAndUpdate(

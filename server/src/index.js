@@ -23,6 +23,8 @@ import { createMusicRouter, createStreamHandler, createCoverHandler } from "./ro
 import musicIdentityRoutes from "./routes/musicIdentity.js";
 import musicCollectionsRoutes from "./routes/musicCollections.js";
 import musicAnalyticsAndRequestsRoutes from "./routes/musicAnalyticsAndRequests.js";
+import musicAccessRoutes from "./routes/musicAccess.js";
+import { requireMusicAccess } from "./middleware/musicAccessAuth.js";
 import { createAdminMusicRouter } from "./routes/adminMusic.js";
 import { getMusicImportManager } from "./services/musicImportService.js";
 import { runSafeMusicMigrations } from "./migrations/musicUpgrade.js";
@@ -93,6 +95,8 @@ app.use(
       "Authorization",
       "X-Admin-Token",
       "X-Listener-Token",
+      "X-Music-Access-Token",
+      "X-Music-Browser-Id",
       "X-Requested-With",
       "Range",
     ],
@@ -761,12 +765,13 @@ app.post("/api/uploads", upload.single("file"), async (request, response, next) 
 // 5. MUSIC STREAMING & MUSIC MANAGEMENT
 // ============================================================================
 
-app.get("/api/music/stream/:id", createStreamHandler(s3));
-app.get("/api/music/cover/:id", createCoverHandler(s3));
-app.use("/api/music", createMusicRouter(s3));
-app.use("/api/music", musicIdentityRoutes);
-app.use("/api/music", musicCollectionsRoutes);
-app.use("/api/music", musicAnalyticsAndRequestsRoutes);
+app.use("/api/music/access", musicAccessRoutes);
+app.get("/api/music/stream/:id", requireMusicAccess, createStreamHandler(s3));
+app.get("/api/music/cover/:id", requireMusicAccess, createCoverHandler(s3));
+app.use("/api/music", requireMusicAccess, createMusicRouter(s3));
+app.use("/api/music", requireMusicAccess, musicIdentityRoutes);
+app.use("/api/music", requireMusicAccess, musicCollectionsRoutes);
+app.use("/api/music", requireMusicAccess, musicAnalyticsAndRequestsRoutes);
 app.use("/api/admin/music", requireAdmin, createAdminMusicRouter(s3));
 
 // Static files for portfolio and dedicated /music and /admin/music routes

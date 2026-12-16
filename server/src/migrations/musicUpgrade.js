@@ -1,6 +1,8 @@
 import Song from "../models/Song.js";
 import Playlist from "../models/Playlist.js";
 import MusicFolder from "../models/MusicFolder.js";
+import MusicAdminSettings from "../models/MusicAdminSettings.js";
+import MusicAccessSession from "../models/MusicAccessSession.js";
 import { generateShareId } from "../utils/security.js";
 
 /**
@@ -57,11 +59,39 @@ export async function runSafeMusicMigrations() {
       console.log(`Migration: backfilled shareId & duration on ${playlistsToUpdate.length} playlists.`);
     }
 
-    // 3. Ensure collection indexes are synced cleanly in background
+    // 3. Ensure access-control settings defaults on existing MusicAdminSettings doc
+    await MusicAdminSettings.updateOne(
+      { key: "music_admin_settings" },
+      {
+        $setOnInsert: {
+          key: "music_admin_settings",
+          accessControlEnabled: true,
+          accessCodeHash: "",
+          maxConcurrentSessions: 5,
+          sessionDurationMinutes: 30,
+        },
+      },
+      { upsert: true }
+    );
+    await MusicAdminSettings.updateMany(
+      { accessControlEnabled: { $exists: false } },
+      {
+        $set: {
+          accessControlEnabled: true,
+          accessCodeHash: "",
+          maxConcurrentSessions: 5,
+          sessionDurationMinutes: 30,
+        },
+      }
+    );
+
+    // 4. Ensure collection indexes are synced cleanly in background
     await Promise.all([
       Song.syncIndexes().catch(() => {}),
       Playlist.syncIndexes().catch(() => {}),
       MusicFolder.syncIndexes().catch(() => {}),
+      MusicAdminSettings.syncIndexes().catch(() => {}),
+      MusicAccessSession.syncIndexes().catch(() => {}),
     ]);
   } catch (err) {
     console.warn("Music upgrade migration warning (non-fatal):", err.message);

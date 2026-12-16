@@ -18,6 +18,7 @@ import Song from "../models/Song.js";
 import Playlist from "../models/Playlist.js";
 import MusicFolder from "../models/MusicFolder.js";
 import SongLike from "../models/SongLike.js";
+import { listActiveAccessSessions, terminateAccessSession } from "../services/musicAccessService.js";
 import PlaySession from "../models/PlaySession.js";
 import SongListener from "../models/SongListener.js";
 import SongRequest from "../models/SongRequest.js";
@@ -937,6 +938,27 @@ export const createAdminMusicRouter = (s3) => {
       if (error.status) {
         return response.status(error.status).json({ message: error.message });
       }
+      return next(error);
+    }
+  });
+
+  router.get("/access/sessions", async (_request, response, next) => {
+    try {
+      const summary = await listActiveAccessSessions();
+      return response.json(summary);
+    } catch (error) {
+      return next(error);
+    }
+  });
+
+  router.delete("/access/sessions/:sessionId", async (request, response, next) => {
+    try {
+      const terminated = await terminateAccessSession(request.params.sessionId, "admin_terminated");
+      if (!terminated) {
+        return response.status(404).json({ message: "Active listener session not found." });
+      }
+      return response.json({ message: "Listener session terminated.", sessionId: terminated.sessionId });
+    } catch (error) {
       return next(error);
     }
   });

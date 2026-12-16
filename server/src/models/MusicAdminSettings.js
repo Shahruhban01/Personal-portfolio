@@ -36,6 +36,26 @@ const musicAdminSettingsSchema = new mongoose.Schema(
       type: Boolean,
       default: true,
     },
+    accessControlEnabled: {
+      type: Boolean,
+      default: true,
+    },
+    accessCodeHash: {
+      type: String,
+      default: "",
+    },
+    maxConcurrentSessions: {
+      type: Number,
+      default: 5,
+      min: 1,
+      max: 500,
+    },
+    sessionDurationMinutes: {
+      type: Number,
+      default: 30,
+      min: 1,
+      max: 1440,
+    },
     updatedByAdminAt: {
       type: Date,
       default: null,
