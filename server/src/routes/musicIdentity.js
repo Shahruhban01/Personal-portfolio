@@ -12,6 +12,8 @@ import {
   verifyListenerToken,
 } from "../middleware/listenerAuth.js";
 import { createRateLimiter } from "../middleware/rateLimit.js";
+import { extractMusicAccessToken } from "../middleware/musicAccessAuth.js";
+import { syncListenerNameOnAccessSessions } from "../services/musicAccessService.js";
 import { getUtcDateKey, isValidObjectId } from "../utils/security.js";
 
 const router = express.Router();
@@ -218,6 +220,14 @@ router.patch(
 
       profile.preferences = prefs;
       await profile.save();
+
+      if (typeof body.displayName === "string" && body.displayName.trim()) {
+        syncListenerNameOnAccessSessions({
+          token: extractMusicAccessToken(request),
+          listenerPublicId: profile.publicId,
+          displayName: profile.displayName,
+        }).catch(() => {});
+      }
 
       return response.json({
         listener: {

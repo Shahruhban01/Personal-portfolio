@@ -48,7 +48,7 @@ export async function runSafeMusicMigrations() {
     for (const pl of playlistsToUpdate) {
       pl.shareId = generateShareId(9);
       if (!pl.ownerType) pl.ownerType = "admin";
-      if (!pl.ownerName) pl.ownerName = "Ruhban Abdullah";
+      if (!pl.ownerName) pl.ownerName = "Music Curator";
       pl.totalDuration = Array.isArray(pl.songs)
         ? pl.songs.reduce((acc, s) => acc + (Number(s?.duration) || 0), 0)
         : 0;

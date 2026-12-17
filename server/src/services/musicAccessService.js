@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import MusicAdminSettings from "../models/MusicAdminSettings.js";
 import MusicAccessSession, { MusicAccessLock } from "../models/MusicAccessSession.js";
+import { extractListenerToken, verifyListenerToken } from "../middleware/listenerAuth.js";
 import { getHashedRequestIp, safeTimingEqual, sha256Hex } from "../utils/security.js";
 
 const SETTINGS_KEY = "music_admin_settings";
@@ -39,9 +40,46 @@ export function formatAccessSession(doc, nowMs = Date.now()) {
     remainingSeconds,
     serverNow: new Date(nowMs).toISOString(),
     userAgentSummary: doc.userAgentSummary || "",
+    listenerPublicId: doc.listenerPublicId || "",
+    listenerName: doc.listenerName || "",
     ipHashShort: doc.ipHash ? String(doc.ipHash).slice(0, 10) : "",
     status: doc.status,
   };
+}
+
+async function resolveVisitorIdentityFromRequest(request) {
+  try {
+    if (!request) return { listenerPublicId: "", listenerName: "" };
+    const listenerToken = extractListenerToken(request);
+    if (!listenerToken) return { listenerPublicId: "", listenerName: "" };
+    const profile = await verifyListenerToken(listenerToken);
+    if (!profile) return { listenerPublicId: "", listenerName: "" };
+    return {
+      listenerPublicId: String(profile.publicId || "").slice(0, 64),
+      listenerName: String(profile.displayName || "").trim().slice(0, 80),
+    };
+  } catch (_err) {
+    return { listenerPublicId: "", listenerName: "" };
+  }
+}
+
+export async function syncListenerNameOnAccessSessions({ token = "", listenerPublicId = "", displayName = "" }) {
+  const cleanName = String(displayName || "").trim().slice(0, 80);
+  const cleanPubId = String(listenerPublicId || "").trim().slice(0, 64);
+  const sessionId = token && token.includes(".") ? token.slice(0, token.indexOf(".")).trim() : "";
+
+  const orConds = [];
+  if (sessionId) orConds.push({ sessionId });
+  if (cleanPubId) orConds.push({ listenerPublicId: cleanPubId });
+  if (orConds.length === 0) return;
+
+  const setFields = { listenerName: cleanName };
+  if (cleanPubId) setFields.listenerPublicId = cleanPubId;
+
+  await MusicAccessSession.updateMany(
+    { status: "active", $or: orConds },
+    { $set: setFields }
+  );
 }
 
 export async function getMusicAccessConfig() {
@@ -165,18 +203,26 @@ export async function validateAccessSessionToken(token) {
   return { valid: true, reason: "ACTIVE", session: doc };
 }
 
-export async function heartbeatAccessSession(token) {
+export async function heartbeatAccessSession(token, request = null) {
   const check = await validateAccessSessionToken(token);
   if (!check.valid) {
     return check;
   }
   const now = new Date();
-  // Explicitly only update lastHeartbeatAt — NEVER extend expiresAt
+  const updateSet = { lastHeartbeatAt: now };
+  if (request) {
+    const idInfo = await resolveVisitorIdentityFromRequest(request);
+    if (idInfo.listenerPublicId) updateSet.listenerPublicId = idInfo.listenerPublicId;
+    if (idInfo.listenerName) updateSet.listenerName = idInfo.listenerName;
+  }
+  // Explicitly only update lastHeartbeatAt (and visitor identity metadata) — NEVER extend expiresAt
   await MusicAccessSession.updateOne(
     { _id: check.session._id, status: "active" },
-    { $set: { lastHeartbeatAt: now } }
+    { $set: updateSet }
   );
   check.session.lastHeartbeatAt = now;
+  if (updateSet.listenerPublicId) check.session.listenerPublicId = updateSet.listenerPublicId;
+  if (updateSet.listenerName) check.session.listenerName = updateSet.listenerName;
   return { valid: true, reason: "ACTIVE", session: check.session };
 }
 
@@ -297,6 +343,7 @@ export async function verifyAccessCodeAndReserveSlot({
     const sessionId = `acc_${crypto.randomBytes(14).toString("base64url")}`;
     const secret = crypto.randomBytes(32).toString("base64url");
     const expiresAt = new Date(now.getTime() + config.sessionDurationMinutes * 60 * 1000);
+    const idInfo = await resolveVisitorIdentityFromRequest(request);
 
     const created = await MusicAccessSession.create({
       sessionId,
@@ -304,6 +351,8 @@ export async function verifyAccessCodeAndReserveSlot({
       browserInstanceId: cleanBrowserId,
       ipHash: getHashedRequestIp(request),
       userAgentSummary: summarizeUserAgent(request.get("user-agent")),
+      listenerPublicId: idInfo.listenerPublicId,
+      listenerName: idInfo.listenerName,
       grantedAt: now,
       expiresAt,
       lastHeartbeatAt: now,
@@ -342,6 +391,26 @@ export async function listActiveAccessSessions() {
     activeCount: docs.length,
     sessions: docs.map((d) => formatAccessSession(d, nowMs)),
   };
+}
+
+export async function extendAccessSession(sessionId, additionalMinutes = 15) {
+  const cleanId = String(sessionId || "").trim();
+  const mins = Number(additionalMinutes);
+  if (!cleanId) return null;
+  if (!Number.isInteger(mins) || mins < 1 || mins > 1440) {
+    throw Object.assign(new Error("Extension minutes must be an integer between 1 and 1440."), { status: 400 });
+  }
+  const now = new Date();
+  const doc = await MusicAccessSession.findOne({
+    sessionId: cleanId,
+    status: "active",
+    expiresAt: { $gt: now },
+  });
+  if (!doc) return null;
+
+  doc.expiresAt = new Date(doc.expiresAt.getTime() + mins * 60 * 1000);
+  await doc.save();
+  return formatAccessSession(doc, now.getTime());
 }
 
 export async function terminateAccessSession(sessionId, reason = "admin_terminated") {

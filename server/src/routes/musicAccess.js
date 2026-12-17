@@ -139,7 +139,7 @@ router.post("/heartbeat", async (request, response, next) => {
     }
 
     const token = extractMusicAccessToken(request);
-    const check = await heartbeatAccessSession(token);
+    const check = await heartbeatAccessSession(token, request);
     if (!check.valid || !check.session) {
       clearMusicAccessCookie(request, response);
       return response.status(401).json({

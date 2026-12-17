@@ -65,7 +65,7 @@ const playlistSchema = new mongoose.Schema(
       type: String,
       trim: true,
       maxlength: 80,
-      default: "Ruhban Abdullah",
+      default: "Music Curator",
     },
   },
   {

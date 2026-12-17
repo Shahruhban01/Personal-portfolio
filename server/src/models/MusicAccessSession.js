@@ -26,6 +26,16 @@ const musicAccessSessionSchema = new mongoose.Schema(
       default: "",
       maxlength: 180,
     },
+    listenerPublicId: {
+      type: String,
+      default: "",
+      maxlength: 64,
+    },
+    listenerName: {
+      type: String,
+      default: "",
+      maxlength: 80,
+    },
     grantedAt: {
       type: Date,
       required: true,
